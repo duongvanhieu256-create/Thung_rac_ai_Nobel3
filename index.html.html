@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Thùng Rác AI (Gemini Vision + Android OTG)</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --text: #0f172a;
+      --muted: #475569;
+      --primary: #16a34a;
+      --blue: #0284c7;
+      --warn: #d97706;
+      --danger: #dc2626;
+      --border: #e2e8f0;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: "Segoe UI", Roboto, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 12px;
+      padding-bottom: 32px;
+    }
+
+    .app {
+      max-width: 540px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .header {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+    }
+
+    .header h1 {
+      font-size: 1.05rem;
+      color: var(--primary);
+    }
+
+    .header p {
+      font-size: 0.78rem;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .badge {
+      padding: 6px 10px;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      font-weight: 700;
+      background: #fef3c7;
+      color: #92400e;
+      white-space: nowrap;
+    }
+
+    .badge.ok {
+      background: #dcfce7;
+      color: #166534;
+    }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+    }
+
+    .cam-wrap {
+      width: 100%;
+      aspect-ratio: 4 / 3;
+      background: #0f172a;
+      border-radius: 12px;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .cam-wrap video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    .cam-hint {
+      color: #cbd5e1;
+      text-align: center;
+      font-size: 0.86rem;
+      padding: 16px;
+      line-height: 1.45;
+    }
+
+    .btn-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    button {
+      padding: 12px 10px;
+      border: none;
+      border-radius: 10px;
+      font-size: 0.88rem;
+      font-weight: 700;
+      cursor: pointer;
+      touch-action: manipulation;
+    }
+
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .btn-green { background: var(--primary); color: #fff; }
+    .btn-blue { background: var(--blue); color: #fff; }
+    .btn-warn { background: var(--warn); color: #fff; }
+    .btn-red { background: var(--danger); color: #fff; }
+    .btn-slate { background: #e2e8f0; color: #0f172a; }
+
+    .result-box {
+      background: #f1f5f9;
+      border-radius: 12px;
+      padding: 12px;
+      text-align: center;
+    }
+
+    .result-title {
+      font-size: 1.25rem;
+      font-weight: 800;
+      color: var(--blue);
+    }
+
+    .result-sub {
+      font-size: 0.84rem;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+
+    label {
+      display: block;
+      font-size: 0.82rem;
+      font-weight: 700;
+      margin-bottom: 5px;
+    }
+
+    input[type="password"], input[type="text"] {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid #cbd5e1;
+      border-radius: 10px;
+      font-size: 0.88rem;
+      margin-bottom: 10px;
+    }
+
+    .log {
+      background: #0f172a;
+      color: #e2e8f0;
+      font-family: Consolas, monospace;
+      font-size: 0.76rem;
+      padding: 8px 10px;
+      border-radius: 10px;
+      height: 92px;
+      overflow-y: auto;
+      margin-top: 10px;
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="header">
+      <div>
+        <h1>♻️ THÙNG RÁC GEMINI VISION</h1>
+        <p>Android Camera Sau • OTG Arduino Uno</p>
+      </div>
+      <span id="otgBadge" class="badge">OTG: Chưa nối</span>
+    </div>
+
+    <div class="card">
+      <div class="cam-wrap" id="camWrap">
+        <div class="cam-hint">
+          1. Nhập Gemini API Key bên dưới.<br />
+          2. Bấm <strong>"Kết nối OTG"</strong> và <strong>"Bật Camera Sau"</strong>.<br />
+          3. Đặt rác lên khay rồi bấm <strong>"Chụp & Phân loại AI"</strong>.
+        </div>
+      </div>
+
+      <div class="btn-grid">
+        <button id="otgBtn" class="btn-blue">🔌 Kết nối OTG</button>
+        <button id="startBtn" class="btn-green">📷 Bật Camera Sau</button>
+        <button id="snapBtn" class="btn-warn" disabled>🔍 Chụp & Phân loại AI</button>
+        <button id="stopBtn" class="btn-red" disabled>⏹ Tắt Camera</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="result-box">
+        <div class="result-title" id="resLabel">Sẵn sàng nhận diện</div>
+        <div class="result-sub">
+          Lệnh Arduino: <strong id="resCmd">-</strong> • Trạng thái: <strong id="resStatus">Chờ</strong>
+        </div>
+      </div>
+
+      <div class="btn-grid" style="margin-top: 10px;">
+        <button id="cmd1Btn" class="btn-slate">Gửi lệnh '1' (Ngăn 1)</button>
+        <button id="cmd2Btn" class="btn-slate">Gửi lệnh '2' (Ngăn 2)</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <label for="apiKeyInput">Gemini API Key</label>
+      <input type="password" id="apiKeyInput" placeholder="Dán API Key (AIza...)" />
+
+      <label for="modelInput">Model Gemini</label>
+      <input type="text" id="modelInput" value="gemini-2.5-flash" />
+
+      <div class="log" id="logBox"></div>
+    </div>
+  </div>
+
+  <script>
+    const MODEL_ENDPOINT_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
+    let stream = null;
+    let videoEl = null;
+    let port = null;
+    let writer = null;
+    let busy = false;
+
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+
+    const $ = (id) => document.getElementById(id);
+
+    // Khôi phục API key đã lưu tạm trong trình duyệt thiết bị nếu có
+    $("apiKeyInput").value = localStorage.getItem("gemini_bin_api_key") || "";
+    $("apiKeyInput").addEventListener("change", () => {
+      localStorage.setItem("gemini_bin_api_key", $("apiKeyInput").value.trim());
+    });
+
+    function log(msg) {
+      const t = new Date().toLocaleTimeString("vi-VN");
+      const line = document.createElement("div");
+      line.textContent = `[${t}] ${msg}`;
+      $("logBox").appendChild(line);
+      $("logBox").scrollTop = $("logBox").scrollHeight;
+    }
+
+    function speak(text) {
+      if (!text || !("speechSynthesis" in window)) return;
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = "vi-VN";
+      window.speechSynthesis.speak(u);
+    }
+
+    async function connectOTG() {
+      if (!("serial" in navigator)) {
+        alert("Trình duyệt không hỗ trợ Web Serial OTG. Hãy dùng Google Chrome trên Android qua kết nối HTTPS.");
+        return;
+      }
+      try {
+        port = await navigator.serial.requestPort();
+        await port.open({ baudRate: 9600 });
+        writer = port.writable.getWriter();
+        $("otgBadge").textContent = "OTG: Đã nối Uno";
+        $("otgBadge").classList.add("ok");
+        log("Đã kết nối Arduino Uno qua OTG (9600 baud).");
+      } catch (err) {
+        log("Lỗi kết nối OTG: " + err.message);
+      }
+    }
+
+    async function sendArduinoCmd(code) {
+      $("resCmd").textContent = code;
+      if (!writer) {
+        log(`Chưa nối OTG — mô phỏng lệnh '${code}'.`);
+        return;
+      }
+      try {
+        await writer.write(new TextEncoder().encode(code + "\n"));
+        log(`Đã gửi lệnh '${code}' tới Arduino Uno.`);
+      } catch (err) {
+        log("Lỗi gửi lệnh OTG: " + err.message);
+      }
+    }
+
+    async function startCamera() {
+      if (stream) return;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" } },
+          audio: false
+        });
+        videoEl = document.createElement("video");
+        videoEl.autoplay = true;
+        videoEl.playsInline = true;
+        videoEl.srcObject = stream;
+        await videoEl.play();
+
+        $("camWrap").innerHTML = "";
+        $("camWrap").appendChild(videoEl);
+
+        $("startBtn").disabled = true;
+        $("stopBtn").disabled = false;
+        $("snapBtn").disabled = false;
+        log("Đã bật camera sau.");
+      } catch (err) {
+        log("Không mở được camera: " + err.message);
+      }
+    }
+
+    function stopCamera() {
+      if (stream) {
+        stream.getTracks().forEach((track) => track.stop());
+        stream = null;
+      }
+      videoEl = null;
+      $("camWrap").innerHTML = `<div class="cam-hint">Camera đã tắt.</div>`;
+      $("startBtn").disabled = false;
+      $("stopBtn").disabled = true;
+      $("snapBtn").disabled = true;
+      log("Đã tắt camera.");
+    }
+
+    function captureBase64Jpeg() {
+      const targetW = 640;
+      const ratio = (videoEl.videoHeight || 480) / (videoEl.videoWidth || 640);
+      canvas.width = targetW;
+      canvas.height = Math.round(targetW * ratio);
+      ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL("image/jpeg", 0.8);
+      return dataUrl.split(",")[1];
+    }
+
+    async function classifyWithGemini() {
+      if (busy) return;
+      const apiKey = $("apiKeyInput").value.trim();
+      const model = $("modelInput").value.trim() || "gemini-2.5-flash";
+
+      if (!apiKey) {
+        alert("Vui lòng nhập Gemini API Key trước khi phân loại.");
+        return;
+      }
+      if (!videoEl || videoEl.readyState < 2) {
+        alert("Camera chưa sẵn sàng.");
+        return;
+      }
+
+      busy = true;
+      $("snapBtn").disabled = true;
+      $("resStatus").textContent = "Đang gửi ảnh...";
+      log("Đang chụp ảnh khay và gửi tới Gemini...");
+
+      try {
+        const base64Image = captureBase64Jpeg();
+        const url = `${MODEL_ENDPOINT_BASE}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+        const prompt =
+          "Quan sát vật thể rác thải chính trên khay trong ảnh. " +
+          "Nếu là rác hữu cơ (thức ăn thừa, vỏ trái cây, rau củ, lá cây, bã thực phẩm...) hãy trả lời DUY NHẤT ký tự 2. " +
+          "Nếu là rác vô cơ / tái chế / nhựa / kim loại / giấy khô / nilon... hãy trả lời DUY NHẤT ký tự 1. " +
+          "Nếu khay trống hoặc không rõ rác, trả lời DUY NHẤT ký tự 0. " +
+          "Không giải thích thêm.";
+
+        const body = {
+          contents: [
+            {
+              parts: [
+                { text: prompt },
+                {
+                  inline_data: {
+                    mime_type: "image/jpeg",
+                    data: base64Image
+                  }
+                }
+              ]
+            }
+          ]
+        };
+
+        const resp = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body)
+        });
+
+        if (!resp.ok) {
+          const errText = await resp.text();
+          throw new Error(`HTTP ${resp.status}: ${errText.slice(0, 140)}`);
+        }
+
+        const data = await resp.json();
+        const rawText = (
+          data?.candidates?.[0]?.content?.parts?.[0]?.text || ""
+        ).trim();
+
+        const match = rawText.match(/[012]/);
+        const code = match ? match[0] : "0";
+
+        if (code === "2") {
+          $("resLabel").textContent = "RÁC HỮU CƠ";
+          $("resStatus").textContent = "Xong (Lệnh 2)";
+          log("Gemini trả về: 2 (Rác hữu cơ)");
+          speak("Rác hữu cơ");
+          await sendArduinoCmd("2");
+        } else if (code === "1") {
+          $("resLabel").textContent = "RÁC VÔ CƠ / NHỰA";
+          $("resStatus").textContent = "Xong (Lệnh 1)";
+          log("Gemini trả về: 1 (Rác vô cơ)");
+          speak("Rác vô cơ");
+          await sendArduinoCmd("1");
+        } else {
+          $("resLabel").textContent = "KHAY TRỐNG / CHƯA RÕ";
+          $("resStatus").textContent = "Xong (Không gửi lệnh)";
+          log(`Gemini trả về '${rawText}' -> không gửi lệnh quay.`);
+        }
+      } catch (err) {
+        $("resStatus").textContent = "Lỗi";
+        log("Lỗi gọi Gemini: " + err.message);
+      } finally {
+        busy = false;
+        if (stream) $("snapBtn").disabled = false;
+      }
+    }
+
+    $("otgBtn").addEventListener("click", connectOTG);
+    $("startBtn").addEventListener("click", startCamera);
+    $("stopBtn").addEventListener("click", stopCamera);
+    $("snapBtn").addEventListener("click", classifyWithGemini);
+    $("cmd1Btn").addEventListener("click", () => sendArduinoCmd("1"));
+    $("cmd2Btn").addEventListener("click", () => sendArduinoCmd("2"));
+  </script>
+</body>
+</html>
