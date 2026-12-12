@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Thùng Rác AI (Gemini Vision + Android OTG)</title>
+  <title>Thùng Rác AI (Claude Vision + Android OTG)</title>
   <style>
     :root {
       --bg: #f8fafc;
@@ -179,7 +179,7 @@
       font-size: 0.76rem;
       padding: 8px 10px;
       border-radius: 10px;
-      height: 92px;
+      height: 110px;
       overflow-y: auto;
       margin-top: 10px;
     }
@@ -189,7 +189,7 @@
   <div class="app">
     <div class="header">
       <div>
-        <h1>♻️ THÙNG RÁC GEMINI VISION</h1>
+        <h1>♻️ THÙNG RÁC CLAUDE VISION</h1>
         <p>Android Camera Sau • OTG Arduino Uno</p>
       </div>
       <span id="otgBadge" class="badge">OTG: Chưa nối</span>
@@ -198,9 +198,9 @@
     <div class="card">
       <div class="cam-wrap" id="camWrap">
         <div class="cam-hint">
-          1. Nhập Gemini API Key bên dưới.<br />
+          1. Nhập Claude API Key bên dưới.<br />
           2. Bấm <strong>"Kết nối OTG"</strong> và <strong>"Bật Camera Sau"</strong>.<br />
-          3. Đặt rác lên khay rồi bấm <strong>"Chụp & Phân loại AI"</strong>.
+          3. Bỏ rác vào khay (tự động chụp) hoặc bấm <strong>"Chụp & Phân loại AI"</strong>.
         </div>
       </div>
 
@@ -208,6 +208,8 @@
         <button id="otgBtn" class="btn-blue">🔌 Kết nối OTG</button>
         <button id="startBtn" class="btn-green">📷 Bật Camera Sau</button>
         <button id="snapBtn" class="btn-warn" disabled>🔍 Chụp & Phân loại AI</button>
+        <button id="autoBtn" class="btn-slate" disabled>🤖 Tự động chụp: BẬT</button>
+        <button id="calibBtn" class="btn-slate" disabled>🔄 Lấy lại nền khay</button>
         <button id="stopBtn" class="btn-red" disabled>⏹ Tắt Camera</button>
       </div>
     </div>
@@ -227,34 +229,89 @@
     </div>
 
     <div class="card">
-      <label for="apiKeyInput">Gemini API Key</label>
-      <input type="password" id="apiKeyInput" placeholder="Dán API Key (AIza...)" />
+      <label for="apiKeyInput">Claude API Key</label>
+      <input type="password" id="apiKeyInput" value="" autocomplete="off" placeholder="Dán API Key (sk-ant-...)" />
 
-      <label for="modelInput">Model Gemini</label>
-      <input type="text" id="modelInput" value="gemini-2.5-flash" />
+      <label for="modelInput">Model Claude</label>
+      <input type="text" id="modelInput" value="claude-haiku-4-5-20251001" />
 
       <div class="log" id="logBox"></div>
     </div>
   </div>
 
   <script>
-    const MODEL_ENDPOINT_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
+    const CLAUDE_ENDPOINT = "https://api.anthropic.com/v1/messages";
+    const ANTHROPIC_VERSION = "2026-10-21";
+    const STORAGE_KEY = "claude_bin_api_key";
+
+    // Cấu hình tự động phát hiện vật thể bỏ vào khay
+    const DETECT_W = 80;
+    const DETECT_H = 60;
+    const PIXEL_DIFF_THRESHOLD = 24;
+    const OBJECT_AREA_RATIO = 0.035;
+    const EMPTY_DRIFT_LIMIT = 0.015;
+    const MOTION_SETTLE_RATIO = 0.018;
+    const SETTLE_HOLD_MS = 1000;
+    const COOLDOWN_MS = 5000;
+
     let stream = null;
     let videoEl = null;
     let port = null;
     let writer = null;
     let busy = false;
+    let autoCaptureEnabled = true;
+
+    let detectTimer = null;
+    let baselineGray = null;
+    let prevGray = null;
+    let objectPresentSince = 0;
+    let cooldownUntil = 0;
 
     const canvas = document.createElement("canvas");
     const ctx = canvas.getContext("2d");
 
+    const detectCanvas = document.createElement("canvas");
+    detectCanvas.width = DETECT_W;
+    detectCanvas.height = DETECT_H;
+    const detectCtx = detectCanvas.getContext("2d", { willReadFrequently: true });
+
     const $ = (id) => document.getElementById(id);
 
-    // Khôi phục API key đã lưu tạm trong trình duyệt thiết bị nếu có
-    $("apiKeyInput").value = localStorage.getItem("gemini_bin_api_key") || "";
-    $("apiKeyInput").addEventListener("change", () => {
-      localStorage.setItem("gemini_bin_api_key", $("apiKeyInput").value.trim());
+    $("apiKeyInput").value = localStorage.getItem(STORAGE_KEY) || "";
+    $("apiKeyInput").addEventListener("input", () => {
+      const val = $("apiKeyInput").value.trim();
+      if (val) {
+        localStorage.setItem(STORAGE_KEY, val);
+      } else {
+        localStorage.removeItem(STORAGE_KEY);
+      }
     });
+
+    function updateAutoBtnUI() {
+      $("autoBtn").textContent = autoCaptureEnabled
+        ? "🤖 Tự động chụp: BẬT"
+        : "🤖 Tự động chụp: TẮT";
+      $("autoBtn").className = autoCaptureEnabled ? "btn-green" : "btn-slate";
+    }
+
+    function toggleAutoCapture() {
+      autoCaptureEnabled = !autoCaptureEnabled;
+      updateAutoBtnUI();
+
+      if (autoCaptureEnabled) {
+        objectPresentSince = 0;
+        if (stream) {
+          resetTrayBaseline(true);
+        }
+        log("Đã BẬT tính năng tự động chụp khi có vật.");
+      } else {
+        objectPresentSince = 0;
+        if (stream && !busy) {
+          $("resStatus").textContent = "Tự động chụp đang TẮT";
+        }
+        log("Đã TẮT tính năng tự động chụp.");
+      }
+    }
 
     function log(msg) {
       const t = new Date().toLocaleTimeString("vi-VN");
@@ -303,6 +360,94 @@
       }
     }
 
+    function grabGrayFrame() {
+      detectCtx.drawImage(videoEl, 0, 0, DETECT_W, DETECT_H);
+      const imgData = detectCtx.getImageData(0, 0, DETECT_W, DETECT_H).data;
+      const gray = new Uint8Array(DETECT_W * DETECT_H);
+      for (let i = 0, p = 0; i < imgData.length; i += 4, p++) {
+        gray[p] = (imgData[i] * 77 + imgData[i + 1] * 150 + imgData[i + 2] * 29) >> 8;
+      }
+      return gray;
+    }
+
+    function computeDiffRatio(frameA, frameB) {
+      if (!frameA || !frameB || frameA.length !== frameB.length) return 0;
+      let changed = 0;
+      for (let i = 0; i < frameA.length; i++) {
+        if (Math.abs(frameA[i] - frameB[i]) > PIXEL_DIFF_THRESHOLD) {
+          changed++;
+        }
+      }
+      return changed / frameA.length;
+    }
+
+    function resetTrayBaseline(announce = false) {
+      if (!videoEl || videoEl.readyState < 2) return;
+      baselineGray = grabGrayFrame();
+      prevGray = baselineGray;
+      objectPresentSince = 0;
+      if (announce) {
+        $("resStatus").textContent = autoCaptureEnabled
+          ? "Tự động theo dõi khay"
+          : "Tự động chụp đang TẮT";
+        log("Đã cập nhật nền khay trống mới.");
+      }
+    }
+
+    function startAutoDetector() {
+      stopAutoDetector();
+      baselineGray = null;
+      prevGray = null;
+      objectPresentSince = 0;
+      cooldownUntil = Date.now() + 800;
+
+      detectTimer = setInterval(() => {
+        if (!videoEl || videoEl.readyState < 2 || busy || !autoCaptureEnabled) return;
+
+        const now = Date.now();
+        if (now < cooldownUntil) return;
+
+        if (!baselineGray) {
+          resetTrayBaseline(true);
+          return;
+        }
+
+        const currGray = grabGrayFrame();
+        const diffFromEmpty = computeDiffRatio(currGray, baselineGray);
+        const motionFromPrev = computeDiffRatio(currGray, prevGray);
+        prevGray = currGray;
+
+        if (diffFromEmpty >= OBJECT_AREA_RATIO) {
+          if (motionFromPrev > MOTION_SETTLE_RATIO) {
+            objectPresentSince = now;
+            $("resStatus").textContent = "Phát hiện vật — chờ đứng yên...";
+          } else {
+            if (!objectPresentSince) objectPresentSince = now;
+            if (now - objectPresentSince >= SETTLE_HOLD_MS) {
+              objectPresentSince = 0;
+              log(`Phát hiện vật (sai khác ${(diffFromEmpty * 100).toFixed(1)}%) -> tự động chụp...`);
+              classifyWithClaude(true);
+            }
+          }
+        } else {
+          objectPresentSince = 0;
+          if (diffFromEmpty <= EMPTY_DRIFT_LIMIT && motionFromPrev <= EMPTY_DRIFT_LIMIT) {
+            baselineGray = currGray;
+          }
+        }
+      }, 220);
+    }
+
+    function stopAutoDetector() {
+      if (detectTimer) {
+        clearInterval(detectTimer);
+        detectTimer = null;
+      }
+      baselineGray = null;
+      prevGray = null;
+      objectPresentSince = 0;
+    }
+
     async function startCamera() {
       if (stream) return;
       try {
@@ -322,13 +467,19 @@
         $("startBtn").disabled = true;
         $("stopBtn").disabled = false;
         $("snapBtn").disabled = false;
-        log("Đã bật camera sau.");
+        $("autoBtn").disabled = false;
+        $("calibBtn").disabled = false;
+        updateAutoBtnUI();
+
+        log(`Đã bật camera sau (tự động chụp: ${autoCaptureEnabled ? "BẬT" : "TẮT"}).`);
+        startAutoDetector();
       } catch (err) {
         log("Không mở được camera: " + err.message);
       }
     }
 
     function stopCamera() {
+      stopAutoDetector();
       if (stream) {
         stream.getTracks().forEach((track) => track.stop());
         stream = null;
@@ -338,6 +489,9 @@
       $("startBtn").disabled = false;
       $("stopBtn").disabled = true;
       $("snapBtn").disabled = true;
+      $("autoBtn").disabled = true;
+      $("calibBtn").disabled = true;
+      $("resStatus").textContent = "Chờ";
       log("Đã tắt camera.");
     }
 
@@ -347,71 +501,89 @@
       canvas.width = targetW;
       canvas.height = Math.round(targetW * ratio);
       ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
-      const dataUrl = canvas.toDataURL("image/jpeg", 0.8);
+      const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
       return dataUrl.split(",")[1];
     }
 
-    async function classifyWithGemini() {
+    async function classifyWithClaude(isAuto = false) {
       if (busy) return;
       const apiKey = $("apiKeyInput").value.trim();
-      const model = $("modelInput").value.trim() || "gemini-2.5-flash";
+      const model = $("modelInput").value.trim() || "claude-haiku-4-5-20251001";
 
       if (!apiKey) {
-        alert("Vui lòng nhập Gemini API Key trước khi phân loại.");
+        if (!isAuto) {
+          alert("Vui lòng nhập Claude API Key trước khi phân loại.");
+        } else {
+          $("resStatus").textContent = "Thiếu API Key!";
+          cooldownUntil = Date.now() + 4000;
+        }
         return;
       }
       if (!videoEl || videoEl.readyState < 2) {
-        alert("Camera chưa sẵn sàng.");
+        if (!isAuto) alert("Camera chưa sẵn sàng.");
         return;
       }
 
       busy = true;
       $("snapBtn").disabled = true;
-      $("resStatus").textContent = "Đang gửi ảnh...";
-      log("Đang chụp ảnh khay và gửi tới Gemini...");
+      $("resStatus").textContent = "Đang phân loại...";
+      log(isAuto ? "Tự động chụp ảnh khay và gửi Claude..." : "Chụp thủ công và gửi Claude...");
 
       try {
         const base64Image = captureBase64Jpeg();
-        const url = `${MODEL_ENDPOINT_BASE}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-        const prompt =
-          "Quan sát vật thể rác thải chính trên khay trong ảnh. " +
-          "Nếu là rác hữu cơ (thức ăn thừa, vỏ trái cây, rau củ, lá cây, bã thực phẩm...) hãy trả lời DUY NHẤT ký tự 2. " +
-          "Nếu là rác vô cơ / tái chế / nhựa / kim loại / giấy khô / nilon... hãy trả lời DUY NHẤT ký tự 1. " +
-          "Nếu khay trống hoặc không rõ rác, trả lời DUY NHẤT ký tự 0. " +
-          "Không giải thích thêm.";
+        const systemPrompt =
+          "Bạn là hệ thống thị giác phân loại rác thải trên khay. " +
+          "Hãy quan sát kỹ toàn bộ bề mặt khay trong ảnh (kể cả vật nhỏ, chai nhựa trong suốt, giấy, vỏ hộp, lá cây, thức ăn). " +
+          "Quy tắc trả lời DUY NHẤT 1 ký tự:\n" +
+          "- Trả về 1 nếu thấy rác vô cơ / tái chế (chai nhựa, nắp nhựa, túi nilon, vỏ bánh kẹo, lon kim loại, thủy tinh, giấy, bìa carton, hộp sữa, đồ dùng nhựa/kim loại).\n" +
+          "- Trả về 2 nếu thấy rác hữu cơ (thức ăn thừa, cơm, rau củ, vỏ trái cây, lá cây, hoa, bã trà/cà phê).\n" +
+          "- Chỉ trả về 0 nếu mặt khay hoàn toàn trống trơn, không có bất kỳ đồ vật hay mảnh rác nào.\n" +
+          "Chỉ xuất đúng 1 ký tự (1, 2 hoặc 0), không giải thích.";
 
         const body = {
-          contents: [
+          model,
+          max_tokens: 5,
+          system: systemPrompt,
+          messages: [
             {
-              parts: [
-                { text: prompt },
+              role: "user",
+              content: [
                 {
-                  inline_data: {
-                    mime_type: "image/jpeg",
+                  type: "image",
+                  source: {
+                    type: "base64",
+                    media_type: "image/jpeg",
                     data: base64Image
                   }
+                },
+                {
+                  type: "text",
+                  text: "Vật thể đang đặt trên khay thuộc loại nào (1, 2 hay 0)?"
                 }
               ]
             }
           ]
         };
 
-        const resp = await fetch(url, {
+        const resp = await fetch(CLAUDE_ENDPOINT, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "x-api-key": apiKey,
+            "anthropic-version": ANTHROPIC_VERSION,
+            "anthropic-dangerous-direct-browser-access": "true"
+          },
           body: JSON.stringify(body)
         });
 
         if (!resp.ok) {
           const errText = await resp.text();
-          throw new Error(`HTTP ${resp.status}: ${errText.slice(0, 140)}`);
+          throw new Error(`HTTP ${resp.status}: ${errText.slice(0, 160)}`);
         }
 
         const data = await resp.json();
-        const rawText = (
-          data?.candidates?.[0]?.content?.parts?.[0]?.text || ""
-        ).trim();
+        const rawText = (data?.content?.[0]?.text || "").trim();
 
         const match = rawText.match(/[012]/);
         const code = match ? match[0] : "0";
@@ -419,25 +591,27 @@
         if (code === "2") {
           $("resLabel").textContent = "RÁC HỮU CƠ";
           $("resStatus").textContent = "Xong (Lệnh 2)";
-          log("Gemini trả về: 2 (Rác hữu cơ)");
+          log(`Claude trả về: "${rawText}" -> Rác hữu cơ (2)`);
           speak("Rác hữu cơ");
           await sendArduinoCmd("2");
         } else if (code === "1") {
           $("resLabel").textContent = "RÁC VÔ CƠ / NHỰA";
           $("resStatus").textContent = "Xong (Lệnh 1)";
-          log("Gemini trả về: 1 (Rác vô cơ)");
+          log(`Claude trả về: "${rawText}" -> Rác vô cơ (1)`);
           speak("Rác vô cơ");
           await sendArduinoCmd("1");
         } else {
           $("resLabel").textContent = "KHAY TRỐNG / CHƯA RÕ";
-          $("resStatus").textContent = "Xong (Không gửi lệnh)";
-          log(`Gemini trả về '${rawText}' -> không gửi lệnh quay.`);
+          $("resStatus").textContent = "Không thấy vật (0)";
+          log(`Claude trả về: "${rawText}" -> Báo khay trống.`);
         }
       } catch (err) {
-        $("resStatus").textContent = "Lỗi";
-        log("Lỗi gọi Gemini: " + err.message);
+        $("resStatus").textContent = "Lỗi API";
+        log("Lỗi gọi Claude: " + err.message);
       } finally {
         busy = false;
+        baselineGray = null;
+        cooldownUntil = Date.now() + COOLDOWN_MS;
         if (stream) $("snapBtn").disabled = false;
       }
     }
@@ -445,7 +619,9 @@
     $("otgBtn").addEventListener("click", connectOTG);
     $("startBtn").addEventListener("click", startCamera);
     $("stopBtn").addEventListener("click", stopCamera);
-    $("snapBtn").addEventListener("click", classifyWithGemini);
+    $("autoBtn").addEventListener("click", toggleAutoCapture);
+    $("calibBtn").addEventListener("click", () => resetTrayBaseline(true));
+    $("snapBtn").addEventListener("click", () => classifyWithClaude(false));
     $("cmd1Btn").addEventListener("click", () => sendArduinoCmd("1"));
     $("cmd2Btn").addEventListener("click", () => sendArduinoCmd("2"));
   </script>
