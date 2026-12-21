@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Thùng Rác AI (Claude Vision + Android OTG)</title>
+  <title>Thùng Rác AI (Claude Vision + BLE / OTG)</title>
   <style>
     :root {
       --bg: #f8fafc;
@@ -12,6 +12,7 @@
       --muted: #475569;
       --primary: #16a34a;
       --blue: #0284c7;
+      --purple: #7c3aed;
       --warn: #d97706;
       --danger: #dc2626;
       --border: #e2e8f0;
@@ -47,6 +48,7 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 8px;
       box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
     }
 
@@ -61,10 +63,17 @@
       margin-top: 2px;
     }
 
+    .badge-group {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      align-items: flex-end;
+    }
+
     .badge {
-      padding: 6px 10px;
+      padding: 4px 10px;
       border-radius: 999px;
-      font-size: 0.76rem;
+      font-size: 0.72rem;
       font-weight: 700;
       background: #fef3c7;
       color: #92400e;
@@ -120,7 +129,7 @@
       padding: 12px 10px;
       border: none;
       border-radius: 10px;
-      font-size: 0.88rem;
+      font-size: 0.86rem;
       font-weight: 700;
       cursor: pointer;
       touch-action: manipulation;
@@ -133,6 +142,7 @@
 
     .btn-green { background: var(--primary); color: #fff; }
     .btn-blue { background: var(--blue); color: #fff; }
+    .btn-purple { background: var(--purple); color: #fff; }
     .btn-warn { background: var(--warn); color: #fff; }
     .btn-red { background: var(--danger); color: #fff; }
     .btn-slate { background: #e2e8f0; color: #0f172a; }
@@ -179,7 +189,7 @@
       font-size: 0.76rem;
       padding: 8px 10px;
       border-radius: 10px;
-      height: 110px;
+      height: 120px;
       overflow-y: auto;
       margin-top: 10px;
     }
@@ -190,23 +200,27 @@
     <div class="header">
       <div>
         <h1>♻️ THÙNG RÁC CLAUDE VISION</h1>
-        <p>Android Camera Sau • OTG Arduino Uno</p>
+        <p>Android Camera Sau • Bluetooth BLE / OTG</p>
       </div>
-      <span id="otgBadge" class="badge">OTG: Chưa nối</span>
+      <div class="badge-group">
+        <span id="bleBadge" class="badge">BLE: Chưa nối</span>
+        <span id="otgBadge" class="badge">OTG: Chưa nối</span>
+      </div>
     </div>
 
     <div class="card">
       <div class="cam-wrap" id="camWrap">
         <div class="cam-hint">
           1. Nhập Claude API Key bên dưới.<br />
-          2. Bấm <strong>"Kết nối OTG"</strong> và <strong>"Bật Camera Sau"</strong>.<br />
+          2. Bấm <strong>"Kết nối BLE"</strong> (hoặc <strong>"Kết nối OTG"</strong>) và <strong>"Bật Camera Sau"</strong>.<br />
           3. Bỏ rác vào khay (tự động chụp) hoặc bấm <strong>"Chụp & Phân loại AI"</strong>.
         </div>
       </div>
 
       <div class="btn-grid">
+        <button id="bleBtn" class="btn-purple">📶 Kết nối BLE</button>
         <button id="otgBtn" class="btn-blue">🔌 Kết nối OTG</button>
-        <button id="startBtn" class="btn-green">📷 Bật Camera Sau</button>
+        <button id="startBtn" class="btn-green" style="grid-column: span 2;">📷 Bật Camera Sau</button>
         <button id="snapBtn" class="btn-warn" disabled>🔍 Chụp & Phân loại AI</button>
         <button id="autoBtn" class="btn-slate" disabled>🤖 Tự động chụp: BẬT</button>
         <button id="calibBtn" class="btn-slate" disabled>🔄 Lấy lại nền khay</button>
@@ -244,6 +258,13 @@
     const ANTHROPIC_VERSION = "2026-10-21";
     const STORAGE_KEY = "claude_bin_api_key";
 
+    // Các Service UUID BLE UART phổ biến (HM-10, JDY, BT05, chip vuông, Nordic UART...)
+    const BLE_OPTIONAL_SERVICES = [
+      "0000ffe0-0000-1000-8000-00805f9b34fb",
+      "0000fff0-0000-1000-8000-00805f9b34fb",
+      "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
+    ];
+
     // Cấu hình tự động phát hiện vật thể bỏ vào khay
     const DETECT_W = 80;
     const DETECT_H = 60;
@@ -256,8 +277,15 @@
 
     let stream = null;
     let videoEl = null;
+
+    // Biến kết nối OTG (Web Serial)
     let port = null;
     let writer = null;
+
+    // Biến kết nối Bluetooth LE (Web Bluetooth)
+    let bleDevice = null;
+    let bleChar = null;
+
     let busy = false;
     let autoCaptureEnabled = true;
 
@@ -329,6 +357,56 @@
       window.speechSynthesis.speak(u);
     }
 
+    // Kết nối Bluetooth LE (cho module chip vuông)
+    async function connectBLE() {
+      if (!navigator.bluetooth) {
+        alert("Trình duyệt không hỗ trợ Web Bluetooth. Hãy dùng Google Chrome trên Android qua HTTPS (GitHub Pages).");
+        return;
+      }
+      try {
+        log("Đang quét thiết bị BLE... (Nhớ ngắt kết nối trong Cài đặt máy trước)");
+        bleDevice = await navigator.bluetooth.requestDevice({
+          acceptAllDevices: true,
+          optionalServices: BLE_OPTIONAL_SERVICES
+        });
+
+        bleDevice.addEventListener("gattserverdisconnected", () => {
+          bleChar = null;
+          $("bleBadge").textContent = "BLE: Mất kết nối";
+          $("bleBadge").classList.remove("ok");
+          log("Thiết bị BLE đã ngắt kết nối.");
+        });
+
+        log(`Đang nối tới ${bleDevice.name || "Thiết bị không tên"}...`);
+        const server = await bleDevice.gatt.connect();
+        const services = await server.getPrimaryServices();
+
+        let foundChar = null;
+        for (const service of services) {
+          const chars = await service.getCharacteristics();
+          for (const ch of chars) {
+            if (ch.properties.write || ch.properties.writeWithoutResponse) {
+              foundChar = ch;
+              break;
+            }
+          }
+          if (foundChar) break;
+        }
+
+        if (!foundChar) {
+          throw new Error("Không tìm thấy kênh ghi dữ liệu (TX/RX) trên module BLE này.");
+        }
+
+        bleChar = foundChar;
+        $("bleBadge").textContent = `BLE: ${bleDevice.name || "Đã nối"}`;
+        $("bleBadge").classList.add("ok");
+        log(`Đã kết nối BLE thành công! UUID: ${bleChar.uuid}`);
+      } catch (err) {
+        log("Lỗi kết nối BLE: " + err.message);
+      }
+    }
+
+    // Kết nối OTG (Web Serial)
     async function connectOTG() {
       if (!("serial" in navigator)) {
         alert("Trình duyệt không hỗ trợ Web Serial OTG. Hãy dùng Google Chrome trên Android qua kết nối HTTPS.");
@@ -346,17 +424,38 @@
       }
     }
 
+    // Gửi lệnh tới Arduino (ưu tiên BLE hoặc OTG nào đang nối)
     async function sendArduinoCmd(code) {
       $("resCmd").textContent = code;
-      if (!writer) {
-        log(`Chưa nối OTG — mô phỏng lệnh '${code}'.`);
-        return;
+      const data = new TextEncoder().encode(code + "\n");
+      let sent = false;
+
+      if (bleChar) {
+        try {
+          if (bleChar.properties.writeWithoutResponse) {
+            await bleChar.writeValueWithoutResponse(data);
+          } else {
+            await bleChar.writeValue(data);
+          }
+          log(`Đã gửi lệnh '${code}' qua BLE.`);
+          sent = true;
+        } catch (err) {
+          log("Lỗi gửi lệnh BLE: " + err.message);
+        }
       }
-      try {
-        await writer.write(new TextEncoder().encode(code + "\n"));
-        log(`Đã gửi lệnh '${code}' tới Arduino Uno.`);
-      } catch (err) {
-        log("Lỗi gửi lệnh OTG: " + err.message);
+
+      if (writer) {
+        try {
+          await writer.write(data);
+          log(`Đã gửi lệnh '${code}' qua OTG.`);
+          sent = true;
+        } catch (err) {
+          log("Lỗi gửi lệnh OTG: " + err.message);
+        }
+      }
+
+      if (!sent) {
+        log(`Chưa nối BLE/OTG — mô phỏng lệnh '${code}'.`);
       }
     }
 
@@ -616,6 +715,7 @@
       }
     }
 
+    $("bleBtn").addEventListener("click", connectBLE);
     $("otgBtn").addEventListener("click", connectOTG);
     $("startBtn").addEventListener("click", startCamera);
     $("stopBtn").addEventListener("click", stopCamera);
